@@ -1,9 +1,12 @@
 <?php
 require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/includes/rate_limit.php';
+require_once __DIR__ . '/includes/admin_auth.php';
 
 header('Content-Type: text/plain');
 header('Cache-Control: no-cache, no-store, must-revalidate');
 header('Pragma: no-cache');
+header('X-Content-Type-Options: nosniff');
 
 // ============================================
 // PARAMETRELER
@@ -48,23 +51,14 @@ if ($key) $key = preg_replace('/[^a-zA-Z0-9\-]/', '', $key);
 if ($discordId) $discordId = preg_replace('/[^0-9]/', '', $discordId);
 
 // ============================================
-// RATE LIMITING
+// RATE LIMITING (atomic, SQLite-backed)
 // ============================================
 
 $ip = $_SERVER['REMOTE_ADDR'] ?? 'unknown';
-$rateFile = '/tmp/2t1_rl_' . md5($ip) . '.json';
-$rateData = file_exists($rateFile) ? json_decode(file_get_contents($rateFile), true) : null;
 
-if (!$rateData || $rateData['reset'] < time()) {
-    $rateData = ['count' => 0, 'reset' => time() + 60];
-}
-
-if ($rateData['count'] >= 15) {
+if (!rateLimitAllow('api:' . $ip, 15, 60)) {
     die('error("Rate limited")');
 }
-
-$rateData['count']++;
-@file_put_contents($rateFile, json_encode($rateData));
 
 // ============================================
 // ============================================
@@ -141,13 +135,56 @@ if ((int)$user['expiry'] < (time() * 1000)) {
 }
 
 // ============================================
-// HWID KONTROLU
+// HWID KONTROLU (with progressive throttle)
 // ============================================
 
 if ($user['hwid'] && $user['hwid'] !== $hwid) {
     logLine(AUTH_LOG_FILE, "HWID_MISMATCH | HWID: $hwid | User: $userId | IP: $ip");
-    sendWebhook('🚨 HWID_MISMATCH', ['HWID' => substr($hwid, 0, 25), 'User' => $userId, 'IP' => $ip]);
+    logFailedLogin('hwid_mismatch', $userId);
+    logFailedLogin('hwid_mismatch_ip', $ip);
+
+    $userAttempts = failedAttemptsCount('hwid_mismatch', $userId, 900);
+    $ipAttempts   = failedAttemptsCount('hwid_mismatch_ip', $ip, 900);
+
+    if ($userAttempts >= 5 || $ipAttempts >= 8) {
+        // Auto-blacklist repeat offender
+        $blStmt = $pdo->prepare("
+            INSERT OR IGNORE INTO blacklist (value, type, reason, created_at)
+            VALUES (:v, :t, :r, :ts)
+        ");
+        $blStmt->execute([
+            ':v' => $hwid,
+            ':t' => 'hwid',
+            ':r' => "Auto: repeated HWID mismatch (user=$userId, attempts=$userAttempts, ip=$ipAttempts)",
+            ':ts' => time() * 1000,
+        ]);
+        $blStmt->execute([
+            ':v' => $ip,
+            ':t' => 'ip',
+            ':r' => "Auto: repeated HWID mismatch from IP (attempts=$ipAttempts)",
+            ':ts' => time() * 1000,
+        ]);
+        sendWebhook('⛔ AUTO-BLACKLISTED', [
+            'Reason'    => 'Repeated HWID mismatch',
+            'HWID'      => substr($hwid, 0, 25),
+            'User'      => $userId,
+            'IP'        => $ip,
+            'Attempts'  => "user=$userAttempts ip=$ipAttempts",
+        ], 8388736);
+    } else {
+        sendWebhook('🚨 HWID_MISMATCH', [
+            'HWID' => substr($hwid, 0, 25),
+            'User' => $userId,
+            'IP'   => $ip,
+            'Streak' => "user=$userAttempts ip=$ipAttempts",
+        ]);
+    }
     die('error("HWID mismatch")');
+}
+
+// HWID matches → clear any prior streak
+if ($user['hwid'] && $user['hwid'] === $hwid) {
+    clearFailedAttempts('hwid_mismatch', $userId);
 }
 
 // Ilk kullanim - bilgileri kaydet & Login guncelle

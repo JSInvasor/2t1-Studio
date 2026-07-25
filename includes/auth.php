@@ -1,34 +1,37 @@
 <?php
 require_once __DIR__ . '/../config.php';
+require_once __DIR__ . '/session.php';
 
 function isLoggedIn() {
-    return isset($_SESSION['user_id']) && !empty($_SESSION['user_id']);
+    return session_status() === PHP_SESSION_ACTIVE
+        && !empty($_SESSION['user_id']);
 }
 
 function requireLogin() {
+    startSession('EPS_USER_SID');
     if (!isLoggedIn()) {
         header('Location: /');
         exit;
     }
-    
+
     $userId = $_SESSION['user_id'];
     $pdo = getDB();
     $stmt = $pdo->prepare("SELECT * FROM users WHERE id = :id LIMIT 1");
     $stmt->execute([':id' => $userId]);
     $row = $stmt->fetch();
-    
+
     if (!$row) {
-        session_destroy();
+        destroySession();
         header('Location: /');
         exit;
     }
-    
+
     if ((int)$row['expiry'] < (time() * 1000)) {
-        session_destroy();
+        destroySession();
         header('Location: /?error=expired');
         exit;
     }
-    
+
     return [
         'id' => $row['id'],
         'robloxId' => $row['roblox_id'],

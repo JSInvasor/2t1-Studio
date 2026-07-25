@@ -1,6 +1,11 @@
 <?php
 require_once 'config.php';
+require_once 'includes/session.php';
 require_once 'includes/auth.php';
+require_once 'includes/csrf.php';
+require_once 'includes/security.php';
+
+sendSecurityHeaders();
 
 $user = requireLogin();
 $userId = $_SESSION['user_id'];
@@ -13,6 +18,7 @@ $resetMessage = '';
 $resetError = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
+    requireCsrf();
     if ($_POST['action'] === 'reset_request') {
         $reason = trim($_POST['reason'] ?? '');
         
@@ -777,6 +783,7 @@ $expiryPercent = min(100, max(0, ($totalDays / 365) * 100));
 
                     <?php if (!$hasPending): ?>
                         <form method="POST">
+                            <?= csrfField() ?>
                             <input type="hidden" name="action" value="reset_request">
                             <textarea name="reason" placeholder="Why do you need an HWID reset?" required></textarea>
                             <button type="submit" class="btn-submit">

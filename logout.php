@@ -1,4 +1,5 @@
 <?php
-session_start();
-session_destroy();
+require_once __DIR__ . '/includes/session.php';
+startSession('EPS_USER_SID');
+destroySession();
 header('Location: /');

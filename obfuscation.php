@@ -233,7 +233,7 @@ class LuaObfuscator {
         $lua .= "local $vOut={}\n";
         $lua .= "for $vIdx=1,#$vData do\n";
         $lua .= "local $vTmp=$vData[$vIdx]\n";
-        $lua .= "$vTmp=$vSbox[$vTmp+1]\n";                             // Ters S-Box
+        $lua .= $vTmp . '=' . $vSbox . '[' . $vTmp . "+1]\n";          // Ters S-Box (concat: PHP can't interpolate $arr[expr])
         $lua .= "$vTmp=$vXor($vTmp," . $enc['xorKey2'] . ")\n";        // Ters XOR 2
         $lua .= "$vTmp=$vBand($vTmp-" . $enc['rotKey'] . ",255)\n";    // Ters rotasyon
         $lua .= "$vTmp=$vXor($vTmp," . $enc['xorKey1'] . ")\n";        // Ters XOR 1

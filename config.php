@@ -19,7 +19,10 @@ define('TAMPER_LOG_FILE', __DIR__ . '/logs/tamper.log');
 // Local companion service (Discord bot / reset-request API)
 define('API_URL', 'http://127.0.0.1:3001');
 
-session_start();
+// NOTE: session_start() is intentionally NOT called here.
+// Pages that need a session must call startSession() from includes/session.php.
+// This prevents unnecessary session file locking on stateless API endpoints
+// (api.php, loader.php, verify.php, ping.php, api/v2/report.php).
 
 // ============================================
 // DATABASE — SQLite PDO Connection & Migration
@@ -45,6 +48,8 @@ function getDB() {
         if ($isNew) {
             initDatabaseSchema($pdo);
             migrateLegacyJsonDatabase($pdo);
+        } else {
+            ensureSchemaUpgrades($pdo);
         }
     } catch (PDOException $e) {
         logLine(AUTH_LOG_FILE, "DB CONNECTION ERROR: " . $e->getMessage());
@@ -86,9 +91,60 @@ function initDatabaseSchema($pdo) {
             created_at INTEGER
         );
 
+        CREATE TABLE IF NOT EXISTS admins (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT UNIQUE NOT NULL,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'admin',
+            created_at INTEGER NOT NULL,
+            last_login INTEGER,
+            last_ip TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS admin_audit_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            admin_id INTEGER NOT NULL,
+            admin_username TEXT NOT NULL,
+            action TEXT NOT NULL,
+            target TEXT,
+            details TEXT,
+            ip TEXT,
+            created_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS failed_attempts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            ip TEXT,
+            created_at INTEGER NOT NULL
+        );
+
         CREATE INDEX IF NOT EXISTS idx_users_hwid ON users(hwid);
         CREATE INDEX IF NOT EXISTS idx_users_web_user ON users(web_user);
+        CREATE INDEX IF NOT EXISTS idx_users_expiry ON users(expiry);
+        CREATE INDEX IF NOT EXISTS idx_users_last_login ON users(last_login);
+        CREATE INDEX IF NOT EXISTS idx_keys_used ON keys(used);
+        CREATE INDEX IF NOT EXISTS idx_keys_used_by ON keys(used_by);
+        CREATE INDEX IF NOT EXISTS idx_audit_created ON admin_audit_log(created_at);
+        CREATE INDEX IF NOT EXISTS idx_failed_subject ON failed_attempts(kind, subject, created_at);
     ");
+}
+
+function ensureSchemaUpgrades($pdo) {
+    $tables = [];
+    $stmt = $pdo->query("SELECT name FROM sqlite_master WHERE type='table'");
+    while ($row = $stmt->fetch()) {
+        $tables[$row['name']] = true;
+    }
+
+    $needed = ['admins', 'admin_audit_log', 'failed_attempts'];
+    foreach ($needed as $t) {
+        if (!isset($tables[$t])) {
+            initDatabaseSchema($pdo);
+            return;
+        }
+    }
 }
 
 function migrateLegacyJsonDatabase($pdo) {

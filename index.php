@@ -1,6 +1,14 @@
 <?php
 require_once 'config.php';
+require_once 'includes/session.php';
 require_once 'includes/auth.php';
+require_once 'includes/csrf.php';
+require_once 'includes/security.php';
+require_once 'includes/rate_limit.php';
+require_once 'includes/admin_auth.php';
+
+startSession('EPS_USER_SID');
+sendSecurityHeaders();
 
 if (isLoggedIn()) {
     header('Location: /dashboard.php');
@@ -10,45 +18,54 @@ if (isLoggedIn()) {
 $error = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $username = trim($_POST['username'] ?? '');
-    $password = $_POST['password'] ?? '';
-    
-    if ($username && $password) {
-        $pdo = getDB();
-        $stmt = $pdo->prepare("SELECT * FROM users WHERE LOWER(web_user) = LOWER(:username) LIMIT 1");
-        $stmt->execute([':username' => $username]);
-        $userRow = $stmt->fetch();
-        
-        if ($userRow) {
-            $storedPass = $userRow['web_pass'] ?? '';
-            $passValid = false;
-            
-            if (password_verify($password, $storedPass)) {
-                $passValid = true;
-            } elseif ($storedPass === $password) {
-                // Transparently re-hash legacy plaintext password
-                $passValid = true;
-                $newHash = password_hash($password, PASSWORD_BCRYPT);
-                $upStmt = $pdo->prepare("UPDATE users SET web_pass = :new_hash WHERE id = :id");
-                $upStmt->execute([':new_hash' => $newHash, ':id' => $userRow['id']]);
-            }
-            
-            if ($passValid) {
-                if ((int)$userRow['expiry'] > (time() * 1000)) {
-                    $_SESSION['user_id'] = $userRow['id'];
-                    header('Location: /dashboard.php');
-                    exit;
-                } else {
-                    $error = 'License expired.';
-                }
+    requireCsrf();
+
+    $ip = $_SERVER['REMOTE_ADDR'] ?? 'unknown';
+
+    if (!rateLimitAllow('login:' . $ip, 10, 300)) {
+        $error = 'Too many attempts. Please wait a few minutes.';
+    } else {
+        $username = trim($_POST['username'] ?? '');
+        $password = $_POST['password'] ?? '';
+
+        if ($username && $password) {
+            if (failedAttemptsCount('user_login', strtolower($username), 900) >= 8) {
+                $error = 'Account temporarily locked. Try again later.';
             } else {
-                $error = 'Invalid credentials.';
+                $pdo = getDB();
+                $stmt = $pdo->prepare("SELECT * FROM users WHERE LOWER(web_user) = LOWER(:username) LIMIT 1");
+                $stmt->execute([':username' => $username]);
+                $userRow = $stmt->fetch();
+
+                // Constant-time: always run password_verify against a real bcrypt hash,
+                // even when user not found, so response timing does not leak enumeration.
+                $dummyHash = '$2y$10$abcdefghijklmnopqrstuu4LlPq/H0NfXV.YbP.7Vhz.a7dxRxDe';
+                $storedPass = $userRow ? ($userRow['web_pass'] ?? '') : $dummyHash;
+
+                $isBcrypt = is_string($storedPass)
+                    && (str_starts_with($storedPass, '$2y$')
+                        || str_starts_with($storedPass, '$2a$')
+                        || str_starts_with($storedPass, '$2b$'));
+                $verifyTarget = $isBcrypt ? $storedPass : $dummyHash;
+                $passValid = password_verify($password, $verifyTarget) && $userRow !== false;
+
+                if ($passValid) {
+                    if ((int)$userRow['expiry'] > (time() * 1000)) {
+                        clearFailedAttempts('user_login', strtolower($username));
+                        loginSession($userRow['id']);
+                        header('Location: /dashboard.php');
+                        exit;
+                    } else {
+                        $error = 'License expired.';
+                    }
+                } else {
+                    logFailedLogin('user_login', strtolower($username));
+                    $error = 'Invalid credentials.';
+                }
             }
         } else {
-            $error = 'User not found.';
+            $error = 'Please fill all fields.';
         }
-    } else {
-        $error = 'Please fill all fields.';
     }
 }
 
@@ -674,6 +691,7 @@ $totalExecs = (int)$pdo->query("SELECT COALESCE(SUM(logins), 0) FROM users")->fe
                 <?php endif; ?>
 
                 <form method="POST">
+                    <?= csrfField() ?>
                     <div class="field">
                         <label>Username</label>
                         <input type="text" name="username" placeholder="Enter your username" required autocomplete="off">
